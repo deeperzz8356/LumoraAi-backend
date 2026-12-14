@@ -1,6 +1,12 @@
 import copy
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
+from google.auth.exceptions import RefreshError, TransportError
+from requests import Response
+from requests.exceptions import HTTPError
 from app.services import tool_policy as policy
 
 
@@ -68,3 +74,54 @@ def test_missing_parameters_keep_last_valid_snapshot():
     policy.apply_parameters({"tool_avatar_enabled": parameter("false")})
     before = policy.snapshot()
     assert policy.apply_parameters({}) == before
+
+
+@pytest.fixture
+def remote_session(monkeypatch, tmp_path):
+    from app.core import firebase
+    from google.auth.transport import requests
+
+    credential = object()
+    app = SimpleNamespace(project_id="test-project", credential=SimpleNamespace(get_credential=lambda: credential))
+    monkeypatch.setattr(firebase, "initialize_firebase_app", lambda: app)
+    session = MagicMock()
+    monkeypatch.setattr(requests, "AuthorizedSession", lambda value: session)
+    monkeypatch.setattr(policy, "_cache", tmp_path / "policy.json")
+    return session.__enter__.return_value
+
+
+def test_refresh_success_updates_policy_and_cache(remote_session, caplog):
+    response = remote_session.get.return_value
+    response.json.return_value = {"parameters": {"tool_logo_credit_cost": parameter("7")}}
+    with caplog.at_level("INFO", logger=policy.logger.name):
+        policy.refresh()
+    assert policy.snapshot()["tools"]["logo"]["credit_cost"] == 7
+    assert json.loads(policy._cache.read_text()) == policy.snapshot()
+    assert "Tool policy refreshed successfully" in caplog.text
+
+
+@pytest.mark.parametrize("error, diagnostic", [
+    (RefreshError("invalid_grant: Invalid JWT Signature. private-secret"), "invalid_jwt_signature"),
+    (RefreshError("invalid_grant: private-secret"), "invalid_grant"),
+    (RefreshError("private-secret"), "reason=unknown"),
+    (TransportError("private-secret"), "network failure"),
+])
+def test_refresh_failure_retains_policy_without_leaking_error(remote_session, caplog, error, diagnostic):
+    policy.apply_parameters({"tool_logo_credit_cost": parameter("7")})
+    before = policy.snapshot()
+    remote_session.get.side_effect = error
+    policy.refresh()
+    assert policy.snapshot() == before
+    assert diagnostic in caplog.text
+    assert "private-secret" not in caplog.text
+
+
+def test_refresh_http_error_retains_policy(remote_session, caplog):
+    response = Response()
+    response.status_code = 403
+    remote_session.get.return_value.raise_for_status.side_effect = HTTPError("private-secret", response=response)
+    before = policy.snapshot()
+    policy.refresh()
+    assert policy.snapshot() == before
+    assert "HTTP 403" in caplog.text
+    assert "private-secret" not in caplog.text

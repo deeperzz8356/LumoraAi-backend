@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import Lock
 
 from fastapi import HTTPException
+from google.auth.exceptions import RefreshError, TransportError
+from requests.exceptions import HTTPError, RequestException
 
 DEFAULT_COSTS = {
     "text_to_image": 1, "image_to_image": 1, "logo": 1, "avatar": 1,
@@ -21,7 +23,26 @@ ALIASES = {"image_generation": "text_to_image", "video_generation": "text_to_vid
 _lock = Lock()
 _tools = {key: {"enabled": True, "credit_cost": cost} for key, cost in DEFAULT_COSTS.items()}
 _cache = Path(os.getenv("TOOL_POLICY_CACHE", ".cache/tool-policy.json"))
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error").getChild("tool_policy")
+
+
+def _oauth_reason(exc: RefreshError) -> str:
+    """Return only known, non-sensitive OAuth diagnostics, never raw errors."""
+    message = str(exc).lower()
+    for phrase, reason in (
+        ("invalid jwt signature", "invalid_jwt_signature"),
+        ("invalid jwt: token must be a short-lived token", "invalid_jwt_time"),
+        ("account not found", "account_not_found"),
+        ("invalid_grant", "invalid_grant"),
+        ("invalid_client", "invalid_client"),
+        ("invalid_scope", "invalid_scope"),
+        ("unauthorized_client", "unauthorized_client"),
+        ("invalid_rapt", "invalid_rapt"),
+        ("access_denied", "access_denied"),
+    ):
+        if phrase in message:
+            return reason
+    return "unknown"
 
 
 def snapshot() -> dict:
@@ -51,11 +72,16 @@ def apply_parameters(parameters: dict) -> dict:
 
 def refresh() -> None:
     """Read the published client template with server credentials, never client amounts."""
+    project = "unknown"
+    credential_type = "unknown"
     try:
         from app.core.firebase import initialize_firebase_app
         from google.auth.transport.requests import AuthorizedSession
         app = initialize_firebase_app()
-        with AuthorizedSession(app.credential.get_credential()) as session:
+        project = app.project_id
+        credential = app.credential.get_credential()
+        credential_type = type(credential).__module__
+        with AuthorizedSession(credential) as session:
             response = session.get(
                 f"https://firebaseremoteconfig.googleapis.com/v1/projects/{app.project_id}/remoteConfig",
                 timeout=15,
@@ -67,6 +93,17 @@ def refresh() -> None:
         temporary = _cache.with_suffix(".tmp")
         temporary.write_text(json.dumps(policy), encoding="utf-8")
         temporary.replace(_cache)
+        logger.info("Tool policy refreshed successfully: project=%s revision=%s", project, policy["revision"])
+    except RefreshError as exc:
+        logger.error(
+            "Tool policy authentication failed: reason=%s project=%s credential_type=%s; retaining last valid policy",
+            _oauth_reason(exc), project, credential_type,
+        )
+    except HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else "unknown"
+        logger.error("Tool policy Remote Config request failed: HTTP %s project=%s; retaining last valid policy", status, project)
+    except (TransportError, RequestException) as exc:
+        logger.warning("Tool policy network failure (%s) project=%s; retaining last valid policy", type(exc).__name__, project)
     except Exception as exc:
         logger.warning("Tool policy refresh unavailable (%s); retaining last valid policy", type(exc).__name__)
 
