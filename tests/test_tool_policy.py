@@ -76,6 +76,12 @@ def test_missing_parameters_keep_last_valid_snapshot():
     assert policy.apply_parameters({}) == before
 
 
+def test_status_endpoint_does_not_expose_credentials():
+    diagnostics = policy.status()
+    assert set(diagnostics) == {"source", "last_refresh", "last_error", "project"}
+    assert "private" not in json.dumps(diagnostics).lower()
+
+
 @pytest.fixture
 def remote_session(monkeypatch, tmp_path):
     from app.core import firebase

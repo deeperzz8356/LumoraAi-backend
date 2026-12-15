@@ -15,8 +15,10 @@ from app.routers import auth, users, generation, images, videos, templates, noti
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    ensure_vertex_credentials_env()
     initialize_firebase_app()
+    # Keep Firebase initialization ahead of Vertex ADC preparation. Firebase
+    # must never accidentally inherit the Vertex service account.
+    ensure_vertex_credentials_env()
     policy_service.restore_cache()
     await asyncio.to_thread(policy_service.refresh)
     policy_task = asyncio.create_task(policy_service.refresh_loop())

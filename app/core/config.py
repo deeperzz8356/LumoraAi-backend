@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     google_cloud_project: str = Field(
         default="",
         validation_alias=AliasChoices("GOOGLE_CLOUD_PROJECT", "PROJECT_ID", "GCP_PROJECT"),
+        description="Vertex AI project ID. Keep separate from FIREBASE_PROJECT_ID.",
     )
     google_cloud_location: str = Field(
         default="us-west1",
@@ -55,10 +56,12 @@ class Settings(BaseSettings):
             "GOOGLE_APPLICATION_CREDENTIALS",
             "VERTEX_CREDENTIALS_PATH",
         ),
+        description="Vertex AI credentials only; never use this for Firebase.",
     )
     image_generation_credentials: str = Field(
         default="",
         validation_alias=AliasChoices("IMAGE_GENERATION_CREDENTIALS"),
+        description="Optional Vertex image-generation credentials; never use Firebase credentials.",
     )
     vertex_image_model: str = Field(
         default="imagegeneration@006",
@@ -129,9 +132,20 @@ class Settings(BaseSettings):
         description="GCS bucket name for video outputs (parsed from GCS URI if not provided)"
     )
 
-    firebase_project_id: str = ""
-    firebase_credentials_path: str = ""
-    firebase_storage_bucket: str = ""
+    firebase_project_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("FIREBASE_PROJECT_ID"),
+        description="Firebase project ID. Keep separate from GOOGLE_CLOUD_PROJECT.",
+    )
+    firebase_credentials_path: str = Field(
+        default="",
+        validation_alias=AliasChoices("FIREBASE_CREDENTIALS_PATH"),
+        description="Firebase service-account file only.",
+    )
+    firebase_storage_bucket: str = Field(
+        default="",
+        validation_alias=AliasChoices("FIREBASE_STORAGE_BUCKET"),
+    )
     fcm_enabled: bool = True
     revenuecat_webhook_auth_key: str = Field(
         default="",

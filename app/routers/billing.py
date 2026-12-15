@@ -1,20 +1,22 @@
 import json
+import logging
 import os
 import sqlite3
 from typing import Any
 
-import firebase_admin
 from fastapi import APIRouter, Depends, Header, HTTPException
-from firebase_admin import auth as firebase_auth, credentials
+from firebase_admin import auth as firebase_auth
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from pydantic import BaseModel, Field
+from app.core.firebase import initialize_firebase_app
 
 DATABASE_PATH = os.getenv("DATABASE_PATH", "./billing.sqlite3")
 PACKAGE_NAME = os.getenv("PLAY_PACKAGE_NAME", "com.deep.lumoraai")
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _catalog() -> dict[str, dict[str, Any]]:
@@ -75,12 +77,14 @@ def _firebase_user(authorization: str | None = Header(default=None)) -> dict[str
     if not authorization or not authorization.startswith("Bearer ") or len(authorization) <= 7:
         raise HTTPException(401, "Bearer Firebase ID token required")
     try:
-        if not firebase_admin._apps:
-            path = os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"]
-            firebase_admin.initialize_app(credentials.Certificate(path))
+        initialize_firebase_app()
         return firebase_auth.verify_id_token(authorization[7:])
-    except Exception as exc:
+    except (firebase_auth.InvalidIdTokenError, firebase_auth.ExpiredIdTokenError,
+            firebase_auth.RevokedIdTokenError) as exc:
         raise HTTPException(401, "Invalid authentication token") from exc
+    except Exception as exc:
+        logger.error("Firebase billing authentication unavailable: %s", type(exc).__name__)
+        raise HTTPException(503, "Firebase authentication is unavailable") from exc
 
 
 def _publisher():

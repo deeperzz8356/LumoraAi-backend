@@ -29,3 +29,31 @@ For a production deployment, put the service behind an authenticated TLS
 reverse proxy, restrict the service account to the Play Android Publisher
 permissions it needs, and back up `DATABASE_PATH` (or replace SQLite with a
 transactional shared database before running multiple replicas).
+
+## Firebase and tool-policy configuration
+
+Keep Firebase/Auth/Firestore/Remote Config in the Firebase project and Vertex
+AI in the separate Google Cloud project. Set `FIREBASE_PROJECT_ID` to the
+Firebase project (`lumora-ai-58401` for this app) and provide either
+`FIREBASE_CREDENTIALS_JSON` or `FIREBASE_SERVICE_ACCOUNT_JSON` as the Firebase
+service-account JSON, or set `FIREBASE_CREDENTIALS_PATH` to its mounted file.
+Each credential setting accepts JSON text or a file path.
+
+The Firebase service account must be allowed to read Firestore and must have
+the Firebase Remote Config Viewer role (`cloudconfig.configs.get`) for the
+dynamic tool policy. If Remote Config is unavailable, the backend continues
+serving the last valid cached policy and exposes safe diagnostics at
+`GET /api/v1/tool-policy/status`.
+
+The intended environment split is:
+
+```text
+FIREBASE_PROJECT_ID=your-firebase-project
+FIREBASE_CREDENTIALS_JSON=<Firebase Admin service-account JSON>
+
+GOOGLE_CLOUD_PROJECT=your-vertex-project
+GOOGLE_APPLICATION_CREDENTIALS_JSON=<Vertex service-account JSON>
+```
+
+Do not put the Firebase JSON in `GOOGLE_APPLICATION_CREDENTIALS_JSON`, and do
+not put the Vertex JSON in `FIREBASE_CREDENTIALS_JSON`.

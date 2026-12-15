@@ -7,39 +7,17 @@ Authenticates with nano-banana-sa.json service account.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 from google import genai
 from google.genai import types
-from google.oauth2 import service_account
-from google.auth import load_credentials_from_file
 
 from app.core.config import get_settings
+from app.core.credentials import load_vertex_credentials_from_settings
 from app.services.ai_provider import GeneratedImage
 from app.schemas.images import ImageGenerateRequest
 
 logger = logging.getLogger(__name__)
-
-_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
-_BACKEND_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _resolve_credentials_path(raw_path: str) -> str:
-    """Resolve credentials file path."""
-    path = Path(raw_path)
-    if path.is_file():
-        return str(path.resolve())
-    candidate = _BACKEND_ROOT / raw_path
-    if candidate.is_file():
-        return str(candidate.resolve())
-    candidate = _BACKEND_ROOT / Path(raw_path).name
-    if candidate.is_file():
-        return str(candidate.resolve())
-    raise FileNotFoundError(
-        f"Credentials file not found: {raw_path!r} (looked under {_BACKEND_ROOT})"
-    )
-
 
 def _build_nano_banana_client() -> genai.Client:
     """Build client using nano-banana-sa.json service account."""
@@ -47,22 +25,8 @@ def _build_nano_banana_client() -> genai.Client:
     if not settings.google_cloud_project:
         raise RuntimeError("GOOGLE_CLOUD_PROJECT not configured")
 
-    credentials = None
-    creds_path_to_use = settings.image_generation_credentials
-
-    if creds_path_to_use:
-        creds_path = _resolve_credentials_path(creds_path_to_use)
-        try:
-            # Load as service account
-            credentials = service_account.Credentials.from_service_account_file(
-                creds_path,
-                scopes=_SCOPES,
-            )
-            logger.info(f"✅ Loaded nano-banana service account: {creds_path}")
-        except Exception as e:
-            # Fallback to ADC format
-            logger.info(f"Not a service account file, trying ADC format: {e}")
-            credentials, _ = load_credentials_from_file(creds_path, scopes=_SCOPES)
+    credentials = load_vertex_credentials_from_settings()
+    logger.info("Loaded nano-banana credentials from the Vertex credential configuration")
 
     return genai.Client(
         vertexai=True,

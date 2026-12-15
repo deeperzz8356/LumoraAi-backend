@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -24,6 +25,12 @@ _lock = Lock()
 _tools = {key: {"enabled": True, "credit_cost": cost} for key, cost in DEFAULT_COSTS.items()}
 _cache = Path(os.getenv("TOOL_POLICY_CACHE", ".cache/tool-policy.json"))
 logger = logging.getLogger("uvicorn.error").getChild("tool_policy")
+_status = {
+    "source": "defaults",
+    "last_refresh": None,
+    "last_error": None,
+    "project": None,
+}
 
 
 def _oauth_reason(exc: RefreshError) -> str:
@@ -52,6 +59,17 @@ def snapshot() -> dict:
     return {"revision": revision, "tools": tools}
 
 
+def status() -> dict:
+    """Return safe refresh diagnostics without exposing credentials or tokens."""
+    with _lock:
+        return dict(_status)
+
+
+def _set_status(**updates: str | None) -> None:
+    with _lock:
+        _status.update(updates)
+
+
 def apply_parameters(parameters: dict) -> dict:
     """Invalid or conditionally-priced values retain their last valid value."""
     with _lock:
@@ -76,35 +94,72 @@ def refresh() -> None:
     credential_type = "unknown"
     try:
         from app.core.firebase import initialize_firebase_app
+        from google.auth.credentials import with_scopes_if_required
         from google.auth.transport.requests import AuthorizedSession
         app = initialize_firebase_app()
-        project = app.project_id
+        project = app.project_id or os.getenv("FIREBASE_PROJECT_ID", "")
+        if not project:
+            raise RuntimeError("firebase_project_id_missing")
+        _set_status(project=project)
         credential = app.credential.get_credential()
+        if getattr(credential, "requires_scopes", False):
+            credential = with_scopes_if_required(
+                credential,
+                [
+                    "https://www.googleapis.com/auth/cloud-platform",
+                    "https://www.googleapis.com/auth/firebase.remoteconfig",
+                ],
+            )
         credential_type = type(credential).__module__
         with AuthorizedSession(credential) as session:
             response = session.get(
-                f"https://firebaseremoteconfig.googleapis.com/v1/projects/{app.project_id}/remoteConfig",
+                f"https://firebaseremoteconfig.googleapis.com/v1/projects/{project}/remoteConfig",
                 timeout=15,
             )
             response.raise_for_status()
-            parameters = response.json().get("parameters", {})
+            payload = response.json()
+            parameters = payload.get("parameters", {})
+            if not isinstance(parameters, dict):
+                raise ValueError("remote_config_parameters_invalid")
         policy = apply_parameters(parameters)
         _cache.parent.mkdir(parents=True, exist_ok=True)
         temporary = _cache.with_suffix(".tmp")
         temporary.write_text(json.dumps(policy), encoding="utf-8")
         temporary.replace(_cache)
+        _set_status(
+            source="remote_config",
+            last_refresh=datetime.now(timezone.utc).isoformat(),
+            last_error=None,
+        )
         logger.info("Tool policy refreshed successfully: project=%s revision=%s", project, policy["revision"])
     except RefreshError as exc:
+        _set_status(last_error=f"authentication:{_oauth_reason(exc)}")
         logger.error(
             "Tool policy authentication failed: reason=%s project=%s credential_type=%s; retaining last valid policy",
             _oauth_reason(exc), project, credential_type,
         )
     except HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else "unknown"
-        logger.error("Tool policy Remote Config request failed: HTTP %s project=%s; retaining last valid policy", status, project)
+        error_code = "remote_config_permission_denied" if status == 403 else f"remote_config_http_{status}"
+        _set_status(last_error=error_code)
+        if status == 403:
+            logger.error(
+                "Tool policy Remote Config request failed: HTTP 403 project=%s; "
+                "grant cloudconfig.configs.get (Firebase Remote Config Viewer) "
+                "to the Firebase service account; retaining last valid policy",
+                project,
+            )
+        else:
+            logger.error(
+                "Tool policy Remote Config request failed: HTTP %s project=%s; "
+                "retaining last valid policy",
+                status,
+            )
     except (TransportError, RequestException) as exc:
+        _set_status(last_error=f"network:{type(exc).__name__}")
         logger.warning("Tool policy network failure (%s) project=%s; retaining last valid policy", type(exc).__name__, project)
     except Exception as exc:
+        _set_status(last_error=type(exc).__name__)
         logger.warning("Tool policy refresh unavailable (%s); retaining last valid policy", type(exc).__name__)
 
 
@@ -116,6 +171,7 @@ def restore_cache() -> None:
             for key, value in values.items():
                 parameters[f"tool_{tool}_{key}"] = {"defaultValue": {"value": str(value).lower()}}
         apply_parameters(parameters)
+        _set_status(source="cache", last_error=None)
     except (OSError, ValueError, KeyError, TypeError):
         pass
 
